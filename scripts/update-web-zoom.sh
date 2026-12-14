@@ -53,7 +53,8 @@ if git merge-base --is-ancestor "$target" "$base"; then
 elif [[ "$mode" == --apply ]]; then
   check_branch
   [[ "$(git rev-parse HEAD)" == "$base" ]] || { echo "Branch moved. Recheck before merging." >&2; exit 1; }
-  git merge --no-edit -m "Merge OpenUU $tag into web-zoom" "$target"
+  git merge --commit --no-edit -m "Merge OpenUU $tag into web-zoom" "$target"
+  git merge-base --is-ancestor "$target" HEAD
   echo "Local merge complete. Review before pushing or deploying."
 else
   echo "Preview passed. Branch unchanged."

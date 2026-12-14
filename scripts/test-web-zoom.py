@@ -34,7 +34,7 @@ stageCtx.fillText("OpenUU", 865, 550);
 """
 
 
-def serve(route):
+def serve(route, fixture=True):
     if not route.request.url.startswith(ORIGIN):
         return route.abort()
     name = urlsplit(route.request.url).path[5:] or "index.html"
@@ -43,9 +43,79 @@ def serve(route):
     path = WEB / name
     if not path.is_file():
         return route.abort()
-    body = path.read_text() + (FIXTURE if name == "app.js" else "")
+    body = path.read_text() + (FIXTURE if fixture and name == "app.js" else "")
     route.fulfill(body=body, content_type={".html": "text/html", ".css": "text/css",
                                           ".js": "application/javascript"}[path.suffix] + "; charset=utf-8")
+
+
+def test_profiles(browser):
+    context = browser.new_context(is_mobile=True, has_touch=True, locale="zh-CN",
+                                  viewport={"width": 390, "height": 844}, service_workers="block")
+    context.route("**/*", lambda route: serve(route, False))
+    page = context.new_page()
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("dialog", lambda d: d.accept())
+
+    def ready():
+        page.wait_for_selector("#remember-connection:enabled")
+
+    def fill(code, suffix):
+        page.fill("#input-code", code)
+        assert not page.input_value("#input-pin")
+        page.fill("#input-pin", "test-pin-" + suffix)
+        page.evaluate("document.querySelector('.advanced-box').open = true")
+        page.fill("#input-relay-token", "test-relay-" + suffix)
+        page.click("#remember-connection")
+        ready()
+
+    def check(code, suffix):
+        assert page.input_value("#input-code").replace(" ", "") == code
+        assert page.input_value("#input-pin") == "test-pin-" + suffix
+        assert page.input_value("#input-relay-token") == "test-relay-" + suffix
+
+    page.goto(ORIGIN)
+    ready()
+    assert page.locator("#input-relay-token").get_attribute("type") == "password"
+    fill("123456789", "a")
+    assert page.locator(".recent-item").count() == 1, page.inner_text(".connection-memory small")
+    page.reload()
+    ready()
+    check("123456789", "a")
+    fill("987654321", "b")
+    assert page.locator(".recent-item").count() == 2
+    page.reload()
+    ready()
+    check("987654321", "b")
+    page.locator(".recent-item").last.click()
+    check("123456789", "a")
+    page.reload()
+    ready()
+    check("123456789", "a")
+    assert page.evaluate("!JSON.stringify(localStorage).includes('test-')")
+    page.evaluate("document.querySelector('.advanced-box').open = true")
+    page.fill("#input-relay-url", "https://example.invalid/")
+    assert not page.input_value("#input-relay-token")
+    page.goto(ORIGIN + "?code=111222333")
+    ready()
+    assert not page.input_value("#input-pin")
+    assert not page.input_value("#input-relay-token").startswith("test-")
+    page.locator(".recent-remove").last.click()
+    ready()
+    page.goto(ORIGIN)
+    ready()
+    assert page.locator(".recent-item").count() == 1
+    check("987654321", "b")
+    page.click("#forget-connections")
+    ready()
+    page.reload()
+    ready()
+    assert not page.input_value("#input-code") and not page.input_value("#input-pin")
+    assert not page.input_value("#input-relay-token").startswith("test-")
+    assert not page.locator(".recent-item").count()
+    assert not errors, errors
+    context.close()
 
 
 def test(browser, mobile):
@@ -96,6 +166,14 @@ def test(browser, mobile):
         click = js("fixture.sent.find(m=>m.event_type === 1)")
         assert abs(click["x"] - 960) < 4 and abs(click["y"] - 540) < 4, click
         buttons.nth(1).tap()
+        js("fixture.sent.length = 0")
+        touch("Start", (-35, 0), (35, 0))
+        touch("Move", (-35, -185), (35, -185))
+        touch("End")
+        assert not js("fixture.sent.some(m=>['scroll','mouse'].includes(m.type))")
+        buttons.nth(1).tap()
+        page.touchscreen.tap(x, y)
+        assert js("fixture.sent.filter(m=>m.event_type===1).length") == 1
 
     # Untrusted PointerEvents cannot capture a real hardware pointer.
     js("""() => {
@@ -171,6 +249,8 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         for engine in [pw.chromium, pw.webkit]:
             browser = engine.launch(executable_path=os.getenv(engine.name.upper() + "_PATH"))
+            test_profiles(browser)
+            print(engine.name, "profiles OK", flush=True)
             for mobile in [True, False]:
                 test(browser, mobile)
                 print(engine.name, "touch" if mobile else "mouse", "OK", flush=True)

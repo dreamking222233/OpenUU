@@ -686,6 +686,21 @@ textarea {
   color: var(--text-3);
 }
 
+.connection-memory {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 10px;
+}
+
+.connection-memory small {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .connect-submit {
   width: 100%;
   margin-top: 4px;

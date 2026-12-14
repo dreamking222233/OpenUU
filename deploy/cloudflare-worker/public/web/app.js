@@ -30,6 +30,7 @@ import {
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
 
+import { readConnections, saveConnection, deleteConnection } from "./saved-connections.js?v=1";
 import { createStageZoom } from "./stage-zoom.js?v=1";
 
 const FULL_DESKTOP_BUNDLE_ID = "__openuu_full_desktop__";
@@ -186,6 +187,7 @@ function icon(name, extraClass = "") {
 }
 
 function applyI18n() {
+  renderMemory();
   stageZoom.setLanguage(state.lang);
   document.title = t("title", state.lang);
   document.documentElement.lang = state.lang;
@@ -311,23 +313,41 @@ function loadNetConfig() {
   } catch {}
 }
 
-function saveNetConfig() {
-  try {
-    localStorage.setItem(
-      NET_CFG_STORAGE_KEY,
-      JSON.stringify({
-        coordUrl: el.inputCoordUrl.value.trim() || DEFAULT_COORD_URL,
-        relayUrl: el.inputRelayUrl.value.trim() || DEFAULT_RELAY_URL,
-        relayAuthToken: el.inputRelayToken.value.trim(),
-        turnUrl: el.inputTurnUrl.value.trim(),
-        turnUser: el.inputTurnUser.value.trim(),
-        turnCred: el.inputTurnCred.value.trim(),
-      })
-    );
-  } catch {}
+const ACTIVE_PROFILE = "openuu_web_active_profile";
+let profiles = [];
+let sessionRecent = [];
+let editing = false;
+let saving = false;
+const memoryBar = document.createElement("div");
+memoryBar.className = "connection-memory";
+const remember = document.createElement("button");
+const forget = document.createElement("button");
+const memoryHint = document.createElement("small");
+remember.id = "remember-connection";
+forget.id = "forget-connections";
+remember.type = forget.type = "button";
+remember.disabled = forget.disabled = true;
+remember.className = "btn btn-secondary";
+forget.className = "btn btn-ghost";
+memoryHint.setAttribute("role", "status");
+memoryBar.append(remember, forget, memoryHint);
+el.panelCode.append(memoryBar);
+el.inputRelayToken.type = "password";
+el.inputRelayToken.autocomplete = "off";
+const tr = (zh, en) => state.lang === "zh-CN" ? zh : en;
+function renderMemory() {
+  remember.textContent = tr("记住此连接", "Save connection");
+  forget.textContent = tr("清除全部", "Clear all");
+  memoryHint.textContent = tr("在本浏览器保存设备码、密码和中继令牌。仅限私人设备。",
+    "Saves the code, password and relay token in this browser. Private devices only.");
+}
+function memoryError() {
+  memoryHint.textContent = tr("无法读写本机记录，请检查浏览器的站点存储权限。",
+    "Cannot access saved connections. Check browser storage permissions.");
+  showToast(memoryHint.textContent);
 }
 
-function loadRecentDevices() {
+function readLegacyDevices() {
   try {
     const arr = JSON.parse(localStorage.getItem(RECENT_STORAGE_KEY) || "[]");
     return Array.isArray(arr) ? arr : [];
@@ -336,24 +356,134 @@ function loadRecentDevices() {
   }
 }
 
+function loadRecentDevices() {
+  const list = profiles.slice();
+  for (const item of [...sessionRecent, ...readLegacyDevices()]) {
+    if (!list.some((row) => row.key === item.key)) list.push(item);
+  }
+  return list;
+}
+
+// New unremembered connections live only in this tab.
 function saveRecentDevice(entry) {
-  const list = loadRecentDevices().filter(
-    (x) => x.key !== entry.key
-  );
-  list.unshift({ ...entry, lastConnectedMs: Date.now() });
-  try {
-    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(list.slice(0, 8)));
-  } catch {}
+  sessionRecent = [entry, ...sessionRecent.filter((item) => item.key !== entry.key)].slice(0, 8);
+  const profile = profiles.find((p) => p.key === entry.key && p.coordUrl === el.inputCoordUrl.value.trim());
+  if (profile) profile.name = entry.name;
   renderRecentDevices();
 }
 
-function removeRecentDevice(key) {
-  const list = loadRecentDevices().filter((x) => x.key !== key);
-  try {
-    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(list));
-  } catch {}
-  renderRecentDevices();
+function selectProfile(item) {
+  resetFields();
+  switchConnectTab("code");
+  el.inputCode.value = formatCodeInput(item.code);
+  el.inputPin.value = item.pin;
+  el.inputCoordUrl.value = item.coordUrl;
+  el.inputRelayUrl.value = item.relayUrl;
+  el.inputRelayToken.value = item.relayAuthToken;
+  try { localStorage.setItem(ACTIVE_PROFILE, item.id); } catch {}
 }
+
+function resetFields() {
+  el.inputCode.value = el.inputPin.value = el.inputTicket.value = el.inputTicketPin.value = "";
+  el.inputRelayToken.value = el.inputTurnUser.value = el.inputTurnCred.value = el.inputTurnUrl.value = "";
+  el.inputCoordUrl.value = el.inputCoordUrl.defaultValue;
+  el.inputRelayUrl.value = el.inputRelayUrl.defaultValue;
+}
+
+async function restoreProfiles(deepLink) {
+  try {
+    profiles = await readConnections();
+    if (!deepLink && !editing && profiles.length) {
+      selectProfile(profiles.find((p) => p.id === localStorage.getItem(ACTIVE_PROFILE)) || profiles[0]);
+    }
+    renderRecentDevices();
+  } catch {
+    memoryError();
+  } finally {
+    remember.disabled = forget.disabled = false;
+  }
+}
+
+async function modifyProfiles(operation) {
+  if (saving || remember.disabled) return;
+  saving = remember.disabled = forget.disabled = true;
+  editing = true;
+  try {
+    await operation();
+    profiles = await readConnections();
+    renderRecentDevices();
+    showToast(memoryHint.textContent);
+  } catch {
+    memoryError();
+  } finally {
+    saving = remember.disabled = forget.disabled = false;
+  }
+}
+
+remember.addEventListener("click", () => {
+  const code = el.inputCode.value.replace(/\D/g, "");
+  const pin = el.inputPin.value.trim();
+  if (code.length !== 9 || !pin) {
+    setConnectStatus(t("errEmptyCode", state.lang), true);
+    return;
+  }
+  if (!el.connectForm.reportValidity()) return;
+  const coordUrl = el.inputCoordUrl.value.trim() || DEFAULT_COORD_URL;
+  const relayUrl = el.inputRelayUrl.value.trim() || DEFAULT_RELAY_URL;
+  const key = "code:" + code;
+  const old = profiles.find((p) => p.key === key && p.coordUrl === coordUrl);
+  const name = sessionRecent.find((p) => p.key === key)?.name || old?.name;
+  const profile = { id: old?.id, key, mode: "code", code, pin, coordUrl, relayUrl, name,
+    relayAuthToken: el.inputRelayToken.value.trim() };
+  modifyProfiles(async () => {
+    const id = await saveConnection(profile);
+    localStorage.setItem(ACTIVE_PROFILE, id);
+    // Retire matching legacy values only after encrypted storage committed.
+    const legacy = readLegacyDevices();
+    if (legacy.some((row) => row.key === key)) {
+      localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(legacy.filter((row) => row.key !== key)));
+    }
+    const network = JSON.parse(localStorage.getItem(NET_CFG_STORAGE_KEY) || "null");
+    if (network?.relayUrl === relayUrl && network.relayAuthToken === profile.relayAuthToken) {
+      delete network.relayAuthToken;
+      localStorage.setItem(NET_CFG_STORAGE_KEY, JSON.stringify(network));
+    }
+    setConnectStatus("");
+    memoryHint.textContent = tr("已在此浏览器保存，刷新后自动填入。", "Saved in this browser for automatic filling.");
+  });
+});
+
+function removeRecentDevice(item) {
+  modifyProfiles(async () => {
+    if (item.id) await deleteConnection(item.id);
+    const legacy = readLegacyDevices().filter((x) => x.key !== item.key);
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(legacy));
+    sessionRecent = sessionRecent.filter((x) => x.key !== item.key);
+    if (item.id === localStorage.getItem(ACTIVE_PROFILE)) localStorage.removeItem(ACTIVE_PROFILE);
+    if (item.mode === "ticket" || formatCodeInput(item.code) === el.inputCode.value) resetFields();
+    memoryHint.textContent = tr("已移除此连接。", "Connection removed.");
+  });
+}
+
+forget.addEventListener("click", () => {
+  if (!confirm(tr("清除此浏览器保存的全部连接、最近设备和网络设置？",
+    "Clear saved connections, recent devices and network settings from this browser?"))) return;
+  modifyProfiles(async () => {
+    await deleteConnection();
+    for (const key of [ACTIVE_PROFILE, RECENT_STORAGE_KEY, NET_CFG_STORAGE_KEY]) localStorage.removeItem(key);
+    sessionRecent = [];
+    resetFields();
+    memoryHint.textContent = tr("已清除全部本机连接记录。", "All saved connections cleared.");
+  });
+});
+
+el.connectForm.addEventListener("input", () => { editing = true; renderMemory(); });
+el.inputCode.addEventListener("input", () => { el.inputPin.value = ""; });
+el.inputCoordUrl.addEventListener("input", () => {
+  el.inputPin.value = el.inputTicketPin.value = el.inputRelayToken.value = "";
+});
+el.inputRelayUrl.addEventListener("input", () => { el.inputRelayToken.value = ""; });
+el.inputTurnUrl.addEventListener("input", () => { el.inputTurnCred.value = ""; });
 
 function renderRecentDevices() {
   const list = loadRecentDevices();
@@ -375,10 +505,10 @@ function renderRecentDevices() {
     meta.className = "recent-meta";
     const name = document.createElement("div");
     name.className = "recent-name";
-    name.textContent = item.name || item.code || "OpenUU Host";
+    name.textContent = (item.id ? tr("已保存 · ", "Saved · ") : "") + (item.name || formatCodeInput(item.code || "") || "OpenUU Host");
     const sub = document.createElement("div");
     sub.className = "recent-sub";
-    sub.textContent = item.mode === "ticket" ? "openuu:// ticket" : formatCodeInput(item.code);
+    sub.textContent = item.mode === "ticket" ? "openuu:// ticket" : (item.id && !item.name ? item.coordUrl : formatCodeInput(item.code));
     meta.append(name, sub);
 
     const rm = document.createElement("button");
@@ -389,15 +519,20 @@ function renderRecentDevices() {
     rm.innerHTML = icon("close");
     rm.addEventListener("click", (e) => {
       e.stopPropagation();
-      removeRecentDevice(item.key);
+      removeRecentDevice(item);
     });
 
     row.addEventListener("click", () => {
-      if (item.mode === "ticket" && item.ticket) {
+      editing = true;
+      if (item.id) {
+        selectProfile(item);
+      } else if (item.mode === "ticket" && item.ticket) {
+        resetFields();
         switchConnectTab("ticket");
         el.inputTicket.value = item.ticket;
         el.inputTicketPin.value = item.pin || "";
       } else {
+        resetFields();
         switchConnectTab("code");
         el.inputCode.value = formatCodeInput(item.code || "");
         el.inputPin.value = item.pin || "";
@@ -2899,12 +3034,12 @@ document.addEventListener("visibilitychange", () => {
 
 async function startConnect(ev) {
   ev.preventDefault();
-  saveNetConfig();
+
 
   const isCode = state.connectMode === "code";
   const rawCode = el.inputCode.value.replace(/[^0-9]/g, "");
   const pin = isCode ? el.inputPin.value.trim() : el.inputTicketPin.value.trim();
-  const ticket = el.inputTicket.value.trim();
+  const ticket = isCode ? "" : el.inputTicket.value.trim();
 
   if (isCode && (rawCode.length !== 9 || !pin)) {
     setConnectStatus(t("errEmptyCode", state.lang), true);
@@ -2962,7 +3097,7 @@ async function startConnect(ev) {
   try {
     const result = await client.connect({
       mode: state.connectMode,
-      deviceCode: rawCode,
+      deviceCode: isCode ? rawCode : "",
       pin,
       ticket,
       coordUrl: el.inputCoordUrl.value.trim() || DEFAULT_COORD_URL,
@@ -2984,7 +3119,7 @@ async function startConnect(ev) {
     saveRecentDevice({
       key: isCode ? `code:${rawCode}` : `ep:${result.ticket.endpoint_id}`,
       mode: state.connectMode,
-      code: rawCode || result.ticket.device_code || "",
+      code: (isCode ? rawCode : result.ticket.device_code) || "",
       ticket: isCode ? "" : ticket,
       pin,
       name: state.remoteName,
@@ -3066,7 +3201,11 @@ function teardownSessionUI() {
 // ============================================================================
 
 el.tabCode.addEventListener("click", () => switchConnectTab("code"));
-el.tabTicket.addEventListener("click", () => switchConnectTab("ticket"));
+el.tabTicket.addEventListener("click", () => {
+  editing = true;
+  if (state.connectMode !== "ticket") resetFields();
+  switchConnectTab("ticket");
+});
 el.inputCode.addEventListener("input", () => {
   el.inputCode.value = formatCodeInput(el.inputCode.value);
 });
@@ -3217,7 +3356,7 @@ window.addEventListener("beforeunload", () => {
 
 // Boot sequence
 (async function boot() {
-  loadNetConfig();
+
   initPwa();
   state.hevcSupported = await probeHevcWebCodecsSupport();
 
@@ -3226,6 +3365,8 @@ window.addEventListener("beforeunload", () => {
   const paramCode = params.get("code");
   const paramTicket = params.get("ticket");
   const paramMode = params.get("mode");
+  const deepLink = Boolean(paramTicket || paramMode || paramCode);
+  if (!deepLink) loadNetConfig();
   if (paramTicket) {
     switchConnectTab("ticket");
     el.inputTicket.value = paramTicket.replace(/^web\+openuu:\/\//i, "openuu://");
@@ -3237,4 +3378,5 @@ window.addEventListener("beforeunload", () => {
   }
 
   applyI18n();
+  await restoreProfiles(deepLink);
 })();
