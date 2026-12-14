@@ -5,6 +5,9 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+if not __debug__:
+    raise SystemExit("Tests require Python assertions. Disable -O or PYTHONOPTIMIZE.")
+
 WEB = Path(os.environ.get("WEB_DIR", Path(__file__).resolve().parents[1] / "deploy/cloudflare-worker/public/web"))
 ORIGIN = "http://127.0.0.1:8123/web/"
 # Appended only to the intercepted module in a fresh browser context.
@@ -117,6 +120,20 @@ def test(browser, mobile):
         js("finger('down',3,0,0); finger('up',3,0,0)")
         assert js("fixture.sent.filter(m => m.type === 'mouse').map(m=>m.event_type)")[-2:] == [1, 2]
         buttons.nth(1).click()
+    js("fixture.sent.length = 0; finger('down',1,-30,0); finger('move',1,-22,0)")
+    page.wait_for_timeout(350)
+    js("""() => {
+      finger("down",2,30,0); finger("move",2,82,0);
+      finger("up",1,-22,0); finger("up",2,82,0);
+    }""")
+    assert percent() == "200%"
+    assert not js("fixture.sent.some(m=>['scroll','mouse'].includes(m.type))")
+    buttons.nth(1).click()
+    js("""() => {
+      finger("down",1,0,0); finger("move",1,30,0); finger("down",2,70,0);
+      finger("up",1,30,0); finger("up",2,70,0);
+    }""")
+    assert js("fixture.sent.filter(m=>m.type==='mouse').map(m=>m.event_type)") == [1, 3, 2]
     js("""() => {
       fixture.state.touchFitMode = true;
       fixture.sent.length = 0;

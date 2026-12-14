@@ -2302,12 +2302,11 @@ function bindStagePointerInput(
     touchMomentumRaf = requestAnimationFrame(tick);
   };
 
-  // In direct mode, give a second finger time to join without sending a mouse-down.
+  // A stationary finger can still become a pinch. Commit only on tap release or deliberate drag.
   const flushDirectTouch = (send) => {
     if (!directTouch) return;
-    const { event, timer, wid } = directTouch;
+    const { event, wid } = directTouch;
     directTouch = null;
-    clearTimeout(timer);
     if (send && state.client && getWinId() === wid) beginMouse(event, wid);
   };
 
@@ -2341,7 +2340,7 @@ function bindStagePointerInput(
     }
 
     if (e.pointerType === "touch" && el.canvasHost.contains(canvasEl)) {
-      directTouch = { event: e, wid, timer: setTimeout(() => flushDirectTouch(true), 200) };
+      directTouch = { event: e, wid };
       return;
     }
     beginMouse(e, wid);
@@ -2385,7 +2384,7 @@ function bindStagePointerInput(
     if (!wid || !state.client) return;
     if (directTouch?.event.pointerId === e.pointerId) {
       const first = directTouch.event;
-      if (Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY) < 6) return;
+      if (Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY) < 12) return;
       flushDirectTouch(true);
     }
 

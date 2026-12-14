@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 mode=${1:---check}
+if (( $# > 1 )); then
+  echo "Choose one update mode at a time." >&2
+  exit 2
+fi
 case "$mode" in
   --check|--apply|--preview-main) ;;
   *) echo "Usage: $0 [--check|--apply|--preview-main]" >&2; exit 2 ;;
