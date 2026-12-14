@@ -222,6 +222,11 @@ APK 通过 GitHub Releases 分发而不是应用商店，系统询问时请允�
 - **WebRTC P2P 直连。** 浏览器先通过现有的信令和中继节点完成鉴权，再把画面和键鼠切换到 WebRTC UDP 直连。局域网、IPv6 和大多数家庭宽带下不占中继流量；双对称 NAT 下继续走加密中继。
 - **弹出窗口、画中画与 PWA。** 任意软件或整屏桌面都能拆成独立的系统窗口，尺寸与远端一致，拖边实时同步缩放。可用 Document Picture-in-Picture 置顶（Chrome / Edge 116+），也可以安装为 PWA，去掉地址栏。
 - **硬件解码与完整输入。** WebCodecs H.264 与 HEVC（不支持时自动回退 H.264），立体声音频与被控端静音，中文输入法直接打字，剪贴板同步，拖拽传文件，以及快捷键栏（`⌘W`、`⌘C`、`⌘V`、`⌘Tab`、`⌘Space`、`Esc`）。
+- **本分支支持触屏缩放。** 自建部署 `web-zoom` 分支后，在主画面双指捏合或张开可在 100% 至 500% 之间缩放，双指拖动可移动视野。点 − 或 + 每次调整 50 个百分点，点百分比恢复完整画面。单指滚动模式下仍可用一根手指滚动远端内容。
+
+**同步官方更新。** 在 GitHub 上用 **Sync fork** 同步 `main`。切到 `web-zoom` 并保存本地改动后，运行 `./scripts/update-web-zoom.sh`，脚本会试合并最新稳定版并测试。加 `--preview-main` 可临时检查官方开发分支。加 `--apply` 会在检查通过后把稳定版合并到本地。检查结果后再推送到自己的仓库，部署单独进行。保留服务器上的自建寻址和中继配置，同版本重新部署时更新资源版本。
+
+检查需要 Git 2.38 以上版本、GitHub CLI 和 Python 3 环境。可在 Python 虚拟环境内运行 `python3 -m pip install playwright` 和 `python3 -m playwright install chromium webkit`。运行 `python3 scripts/test-web-zoom.py` 可单独执行离线输入测试。
 
 ---
 

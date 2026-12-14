@@ -222,6 +222,11 @@ Install `OpenUU-*-iOS-unsigned.ipa` with **AltStore**, **SideStore**, **Sideload
 - **Direct WebRTC P2P.** The browser authenticates through the existing signaling and relay nodes, then moves video and input to a direct WebRTC UDP connection on LAN, IPv6 and most home broadband, using no relay bandwidth. Behind double symmetric NAT it stays on the encrypted relay.
 - **Pop-out windows, PiP and PWA.** Detach any app or the Full Desktop into its own OS window matched to the remote size, with live drag-to-resize. Pin one on top with Document Picture-in-Picture (Chrome / Edge 116+), or install the client as a PWA to drop the address bar.
 - **Hardware decoding and full input.** WebCodecs H.264 and HEVC (falls back to H.264 automatically), stereo audio with host mute, CJK IME input, clipboard sync, drag-and-drop file transfer, and a shortcut bar (`⌘W`, `⌘C`, `⌘V`, `⌘Tab`, `⌘Space`, `Esc`).
+- **Touch zoom in this fork.** On a self-hosted build of `web-zoom`, pinch the main view to zoom from 100% to 500% and pan with two fingers. Use − or + for 50 percentage point steps. Tap the percentage to fit the desktop again. Single-finger scrolling is still available in Touch Scroll mode.
+
+**Updating this fork.** Keep `main` aligned with upstream using GitHub’s **Sync fork**. On a clean `web-zoom` branch, run `./scripts/update-web-zoom.sh` to test a merge of the latest stable release. Use `--preview-main` to try upstream development changes temporarily. Use `--apply` to merge the stable release locally after the checks pass. Review the result, push to your fork and deploy separately. Preserve your private coordination and relay settings on the server and refresh the asset version when redeploying the same release.
+
+The checks require Git 2.38+, GitHub CLI and Python 3 with Playwright. In a Python virtual environment, run `python3 -m pip install playwright` and `python3 -m playwright install chromium webkit`. Run the offline input tests directly with `python3 scripts/test-web-zoom.py`.
 
 ---
 

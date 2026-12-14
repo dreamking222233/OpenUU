@@ -30,6 +30,8 @@ import {
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
 
+import { createStageZoom } from "./stage-zoom.js?v=1";
+
 const FULL_DESKTOP_BUNDLE_ID = "__openuu_full_desktop__";
 const FULL_DESKTOP_WINDOW_ID = 0x7fffff00;
 const RECENT_STORAGE_KEY = "openuu_web_recent_v1";
@@ -163,6 +165,7 @@ const el = {
 };
 
 const stageCtx = el.stageCanvas.getContext("2d", { alpha: false });
+const stageZoom = createStageZoom(el.viewportWrap, el.canvasHost, el.winStageActions, IS_TOUCH_CAPABLE);
 
 // ============================================================================
 // Localization & UI Helpers
@@ -183,6 +186,7 @@ function icon(name, extraClass = "") {
 }
 
 function applyI18n() {
+  stageZoom.setLanguage(state.lang);
   document.title = t("title", state.lang);
   document.documentElement.lang = state.lang;
   document.querySelectorAll("[data-i18n]").forEach((node) => {
@@ -740,6 +744,7 @@ function detachFromMainStage(windowId) {
     if (next) {
       selectActiveWindow(next);
     } else {
+      stageZoom.reset();
       state.activeWindowId = 0;
       el.canvasHost.hidden = true;
       el.emptyStage.hidden = false;
@@ -1041,13 +1046,15 @@ function fitStageCanvas() {
   const scale = Math.min(vw / cw, vh / ch, maxScale);
   el.stageCanvas.style.width = `${Math.round(cw * scale)}px`;
   el.stageCanvas.style.height = `${Math.round(ch * scale)}px`;
+  stageZoom.refit();
   layoutStageSubwindows();
   syncMobileViewportToHost(false);
 }
 
 function layoutStageSubwindows() {
   const activeId = state.activeWindowId;
-  const rect = el.stageCanvas.getBoundingClientRect();
+  // The host transform scales both layers. Place child canvases before that transform.
+  const rect = { width: el.stageCanvas.offsetWidth, height: el.stageCanvas.offsetHeight };
   const { w: logicalW, h: logicalH } = resolveWindowLogicalSize(activeId);
   const scaleX = logicalW > 0 ? rect.width / logicalW : 1;
   const scaleY = logicalH > 0 ? rect.height / logicalH : 1;
@@ -1815,6 +1822,7 @@ function selectActiveWindow(windowId) {
   }
   const switched = state.activeWindowId !== windowId;
   if (switched) {
+    stageZoom.reset();
     stageKeyboard?.releaseAll();
   }
   state.activeWindowId = windowId;
@@ -2188,6 +2196,7 @@ function bindStagePointerInput(
   let touchBrakedMomentum = false;
   let lastTouchTapAt = 0;
   let lastTouchTapClient = { x: 0, y: 0 };
+  let directTouch = null;
 
   const stopTouchMomentum = (emitEnd) => {
     const wasRunning = touchMomentumRaf !== 0;
@@ -2293,6 +2302,15 @@ function bindStagePointerInput(
     touchMomentumRaf = requestAnimationFrame(tick);
   };
 
+  // In direct mode, give a second finger time to join without sending a mouse-down.
+  const flushDirectTouch = (send) => {
+    if (!directTouch) return;
+    const { event, timer, wid } = directTouch;
+    directTouch = null;
+    clearTimeout(timer);
+    if (send && state.client && getWinId() === wid) beginMouse(event, wid);
+  };
+
   canvasEl.addEventListener("pointerdown", (e) => {
     const wid = getWinId();
     if (!wid || !state.client) return;
@@ -2322,6 +2340,14 @@ function bindStagePointerInput(
       return;
     }
 
+    if (e.pointerType === "touch" && el.canvasHost.contains(canvasEl)) {
+      directTouch = { event: e, wid, timer: setTimeout(() => flushDirectTouch(true), 200) };
+      return;
+    }
+    beginMouse(e, wid);
+  });
+
+  function beginMouse(e, wid) {
     moveImeProxyToPoint(
       focusTarget,
       e.clientX,
@@ -2352,11 +2378,16 @@ function bindStagePointerInput(
       modifiers: buildModifierMask(e, state.remoteOs),
     });
     armInteractionFrameWatchdog(wid);
-  });
+  }
 
   canvasEl.addEventListener("pointermove", (e) => {
     const wid = getWinId();
     if (!wid || !state.client) return;
+    if (directTouch?.event.pointerId === e.pointerId) {
+      const first = directTouch.event;
+      if (Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY) < 6) return;
+      flushDirectTouch(true);
+    }
 
     if (touchPointerId === e.pointerId) {
       const { w, h } = getSize();
@@ -2477,6 +2508,10 @@ function bindStagePointerInput(
   });
 
   const endDrag = (e) => {
+    if (directTouch?.event.pointerId === e.pointerId) {
+      flushDirectTouch(e.type === "pointerup");
+      if (e.type !== "pointerup") return;
+    }
     if (touchPointerId === e.pointerId) {
       clearTouchLongPress();
       const wid = getWinId();
@@ -2566,6 +2601,11 @@ function bindStagePointerInput(
   };
   canvasEl.addEventListener("pointerup", endDrag);
   canvasEl.addEventListener("pointercancel", endDrag);
+  stageZoom.bind(canvasEl, (e) => {
+    stopTouchMomentum(true);
+    lastTouchTapAt = 0;
+    endDrag({ type: "pointercancel", pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY });
+  });
 
   canvasEl.addEventListener(
     "wheel",
@@ -2978,6 +3018,7 @@ async function startConnect(ev) {
 }
 
 function teardownSessionUI() {
+  stageZoom.reset();
   stageKeyboard?.releaseAll();
   if (state.client) {
     state.client.close(false);

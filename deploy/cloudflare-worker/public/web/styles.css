@@ -1316,7 +1316,38 @@ textarea {
   flex-shrink: 0;
 }
 
+.stage-zoom {
+  display: flex;
+  align-items: center;
+  margin-right: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+}
+
+.stage-zoom button {
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  font: 500 19px var(--font);
+  touch-action: manipulation;
+}
+
+.stage-zoom button:nth-child(2) {
+  width: 48px;
+  font: 600 12px var(--font);
+  font-variant-numeric: tabular-nums;
+  border-inline: 1px solid var(--line);
+}
+
+.stage-zoom button:active { background: var(--hover); }
+.stage-zoom button:disabled { color: var(--text-3); }
+
 .viewport-wrap {
+  touch-action: none;
   position: relative;
   flex: 1;
   min-height: 0;
