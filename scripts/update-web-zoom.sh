@@ -33,12 +33,13 @@ else
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a stable release tag." >&2; exit 1; }
   ref="refs/tags/$tag"
 fi
-git fetch --no-tags "$source_url" "$ref"
-target=$(git rev-parse 'FETCH_HEAD^{commit}')
+tmp=$(mktemp -d)
+candidate="refs/web-zoom/check-$$-$RANDOM"
+trap 'git update-ref -d "$candidate"; rm -rf "$tmp"' EXIT
+git fetch --no-tags --no-write-fetch-head "$source_url" "$ref:$candidate"
+target=$(git rev-parse "$candidate^{commit}")
 echo "Testing $ref ($target)"
 web=deploy/cloudflare-worker/public/web
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 if ! git merge-tree --write-tree "$base" "$target" >"$tmp/merge"; then
   cat "$tmp/merge" >&2
   echo "Merge preview failed. Branch unchanged." >&2

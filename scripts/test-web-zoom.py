@@ -68,7 +68,7 @@ def test(browser, mobile):
     js("fixture.sent.length = 0")
     if not mobile:
         page.mouse.click(x, y)
-        assert js("fixture.sent.filter(m => m.type === 'mouse').map(m=>m.event_type)")[-2:] == [1, 2]
+        assert js("fixture.sent.filter(m => m.type === 'mouse' && m.event_type).map(m=>m.event_type)") == [1, 2]
         assert not errors, errors
         context.close()
         return
@@ -117,8 +117,8 @@ def test(browser, mobile):
         }""")
         assert percent() == "300%", percent()
         assert not js("fixture.sent.some(m=>['scroll','mouse','mobile_viewport'].includes(m.type))")
-        js("finger('down',3,0,0); finger('up',3,0,0)")
-        assert js("fixture.sent.filter(m => m.type === 'mouse').map(m=>m.event_type)")[-2:] == [1, 2]
+        js("fixture.sent.length = 0; finger('down',3,0,0); finger('up',3,0,0)")
+        assert js("fixture.sent.filter(m => m.type === 'mouse' && m.event_type).map(m=>m.event_type)") == [1, 2]
         buttons.nth(1).click()
     js("fixture.sent.length = 0; finger('down',1,-30,0); finger('move',1,-22,0)")
     page.wait_for_timeout(350)
