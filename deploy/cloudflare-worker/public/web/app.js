@@ -6,7 +6,7 @@
 // - Always-on-top Document Picture-in-Picture (Chrome/Edge 116+)
 // - Native CJK IME input, cross-OS shortcut translation, clipboard sync, drag-drop file transfer
 
-import { detectLang, setLang, t } from "./i18n.js?v=0.11.0";
+import { detectLang, setLang, t } from "./i18n.js?v=20261215-2";
 import {
   CODE_TO_MAC_KEYCODE,
   buildModifierMask,
@@ -14,24 +14,24 @@ import {
   isSelectNavigationKey,
   createImeInputController,
   createRemoteKeyboardController,
-} from "./keymap.js?v=0.11.0";
+} from "./keymap.js?v=20261215-2";
 import {
   probeHevcWebCodecsSupport,
   WindowVideoDecoder,
   RemoteAudioPlayer,
-} from "./media.js?v=0.11.0";
+} from "./media.js?v=20261215-2";
 import {
   OpenUUHybridClient,
   DEFAULT_COORD_URL,
   DEFAULT_RELAY_URL,
   DEFAULT_RELAY_AUTH_TOKEN,
-} from "./transport.js?v=0.11.0";
+} from "./transport.js?v=20261215-2";
 
 // Tag the master workbench window so child pop-outs spawned by other pop-outs can resolve it directly.
 window.__openuuMaster = true;
 
 import { readConnections, saveConnection, deleteConnection } from "./saved-connections.js?v=1";
-import { createStageZoom } from "./stage-zoom.js?v=1";
+import { createStageZoom } from "./stage-zoom.js?v=20261215-2";
 
 const FULL_DESKTOP_BUNDLE_ID = "__openuu_full_desktop__";
 const FULL_DESKTOP_WINDOW_ID = 0x7fffff00;
@@ -94,6 +94,7 @@ const state = {
   lastPaintByWindow: new Map(), // window_id -> performance.now()
   stageWatchTimer: null,
   lastStageRecoverAt: 0,
+  stageCollapsed: false,
 };
 
 // DOM references
@@ -136,6 +137,10 @@ const el = {
   btnPopoutActive: document.getElementById("btn-popout-active"),
   btnPipActive: document.getElementById("btn-pip-active"),
   viewportWrap: document.getElementById("viewport-wrap"),
+  stageWindowControls: document.getElementById("stage-window-controls"),
+  btnStageClose: document.getElementById("btn-stage-close"),
+  btnStageCollapse: document.getElementById("btn-stage-collapse"),
+  btnStageFullscreen: document.getElementById("btn-stage-fullscreen"),
   emptyStage: document.getElementById("empty-stage"),
   canvasHost: document.getElementById("canvas-host"),
   stageCanvas: document.getElementById("stage-canvas"),
@@ -208,6 +213,7 @@ function applyI18n() {
   renderTouchFitButton();
   renderAudioButtons();
   syncEmptyStageText();
+  syncStageWindowControls();
 }
 
 function showToast(message) {
@@ -840,6 +846,54 @@ function syncEmptyStageText() {
   const hasDetached = state.popups.size > 0 || Boolean(state.pipState && !state.pipState.pipWin.closed);
   h2.textContent = t(hasDetached ? "emptyStageDetachedTitle" : "emptyStageTitle", state.lang);
   p.textContent = t(hasDetached ? "emptyStageDetachedSub" : "emptyStageSub", state.lang);
+}
+
+function syncStageWindowControls() {
+  if (!el.stageWindowControls) return;
+  const active = !el.workbench.hidden && Boolean(state.client);
+  el.stageWindowControls.hidden = !active;
+  el.viewportWrap.classList.toggle("stage-collapsed", Boolean(state.stageCollapsed));
+  if (el.btnStageCollapse) {
+    const key = state.stageCollapsed ? "stageExpand" : "stageCollapse";
+    const label = t(key, state.lang);
+    el.btnStageCollapse.dataset.i18nTitle = key;
+    el.btnStageCollapse.title = label;
+    el.btnStageCollapse.setAttribute("aria-label", label);
+  }
+  if (el.btnStageFullscreen) {
+    const key = document.fullscreenElement ? "stageExitFullscreen" : "stageFullscreen";
+    const label = t(key, state.lang);
+    el.btnStageFullscreen.dataset.i18nTitle = key;
+    el.btnStageFullscreen.title = label;
+    el.btnStageFullscreen.setAttribute("aria-label", label);
+  }
+}
+
+function setStageCollapsed(collapsed) {
+  state.stageCollapsed = Boolean(collapsed);
+  syncStageWindowControls();
+  if (!state.stageCollapsed) {
+    setTimeout(() => {
+      fitStageCanvas();
+      focusStageIme();
+    }, 60);
+  }
+}
+
+async function toggleStageFullscreen() {
+  try {
+    if (!document.fullscreenElement) {
+      if (state.stageCollapsed) setStageCollapsed(false);
+      await el.viewportWrap.requestFullscreen();
+      if (navigator.keyboard && typeof navigator.keyboard.lock === "function") {
+        await navigator.keyboard.lock().catch(() => {});
+      }
+    } else {
+      await document.exitFullscreen();
+    }
+  } catch {}
+  syncStageWindowControls();
+  focusStageIme();
 }
 
 function captureStageSnapshot(windowId) {
@@ -3169,6 +3223,8 @@ async function startConnect(ev) {
     el.workbench.hidden = false;
     el.sessionTelemetryBar.hidden = false;
     el.sessionTopActions.hidden = false;
+    state.stageCollapsed = false;
+    syncStageWindowControls();
 
     renderTouchFitButton();
     // Immediately inform Host about browser HEVC capability, touch viewport & fetch remote apps!
@@ -3214,6 +3270,7 @@ function teardownSessionUI() {
   state.lastPaintByWindow.clear();
   state.pendingSelect = null;
   state.activeWindowId = 0;
+  state.stageCollapsed = false;
   state.lastViewportKey = "";
   setMobileInputBarOpen(false);
   for (const entry of state.stageSubCanvases.values()) entry.canvas.remove();
@@ -3224,6 +3281,7 @@ function teardownSessionUI() {
   el.sessionTopActions.hidden = true;
   el.canvasHost.hidden = true;
   el.emptyStage.hidden = false;
+  syncStageWindowControls();
   syncEmptyStageText();
   el.connectScreen.hidden = false;
   renderAudioButtons();
@@ -3330,19 +3388,10 @@ el.btnClipboardSync.addEventListener("click", async () => {
   }
 });
 
-el.btnFullscreen.addEventListener("click", async () => {
-  try {
-    if (!document.fullscreenElement) {
-      await el.viewportWrap.requestFullscreen();
-      if (navigator.keyboard && typeof navigator.keyboard.lock === "function") {
-        await navigator.keyboard.lock().catch(() => {});
-      }
-    } else {
-      await document.exitFullscreen();
-    }
-  } catch {}
-  focusStageIme();
-});
+el.btnFullscreen.addEventListener("click", toggleStageFullscreen);
+el.btnStageClose?.addEventListener("click", () => teardownSessionUI());
+el.btnStageCollapse?.addEventListener("click", () => setStageCollapsed(!state.stageCollapsed));
+el.btnStageFullscreen?.addEventListener("click", toggleStageFullscreen);
 
 document.addEventListener("fullscreenchange", () => {
   const isFs = Boolean(document.fullscreenElement);
@@ -3355,6 +3404,7 @@ document.addEventListener("fullscreenchange", () => {
   el.btnFullscreen.dataset.i18nTitle = fsKey;
   el.btnFullscreen.title = t(fsKey, state.lang);
   el.btnFullscreen.setAttribute("aria-label", el.btnFullscreen.title);
+  syncStageWindowControls();
   if (!isFs && navigator.keyboard && typeof navigator.keyboard.unlock === "function") {
     navigator.keyboard.unlock();
   }

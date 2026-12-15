@@ -13,10 +13,11 @@ ORIGIN = "http://127.0.0.1:8123/web/"
 # Appended only to the intercepted module in a fresh browser context.
 FIXTURE = """
 const sent = [];
-window.fixture = { state, sent, selectActiveWindow, layoutStageSubwindows, teardownSessionUI };
+window.fixture = { state, sent, selectActiveWindow, layoutStageSubwindows, teardownSessionUI, syncStageWindowControls };
 state.client = {sendControl: msg => sent.push(msg), close() {}};
 el.connectScreen.hidden = true;
 el.workbench.hidden = el.sessionTopActions.hidden = el.sessionTelemetryBar.hidden = false;
+syncStageWindowControls();
 for (const id of [FULL_DESKTOP_WINDOW_ID, 42]) {
   state.windows.set(id, {window_id:id, width:1920, height:1080, kind:0, title:"Demo"});
   state.openMainWindows.add(id);
@@ -131,6 +132,15 @@ def test(browser, mobile):
     assert js("!!window.fixture"), errors
     page.wait_for_timeout(120)
     canvas = page.locator("#stage-canvas")
+    controls = page.locator("#stage-window-controls")
+    assert controls.is_visible()
+    assert page.locator("#btn-stage-close").get_attribute("aria-label") == "断开远程连接"
+    page.click("#btn-stage-collapse")
+    assert js("document.querySelector('#viewport-wrap').classList.contains('stage-collapsed')")
+    assert not canvas.is_visible()
+    page.click("#btn-stage-collapse")
+    assert not js("document.querySelector('#viewport-wrap').classList.contains('stage-collapsed')")
+    assert canvas.is_visible()
     buttons = page.locator(".stage-zoom button")
     assert buttons.first.is_visible() == mobile
     box = canvas.bounding_box()
@@ -140,6 +150,8 @@ def test(browser, mobile):
         page.mouse.click(x, y)
         assert js("fixture.sent.filter(m => m.type === 'mouse' && m.event_type).map(m=>m.event_type)") == [1, 2]
         assert not errors, errors
+        page.click("#btn-stage-close")
+        assert not controls.is_visible()
         context.close()
         return
 
@@ -239,7 +251,8 @@ def test(browser, mobile):
     js("fixture.selectActiveWindow(42)")
     assert percent() == "100%" and buttons.first.is_disabled()
     buttons.last.click()
-    js("fixture.teardownSessionUI()")
+    page.click("#btn-stage-close")
+    assert not controls.is_visible()
     assert not js("document.querySelector('#canvas-host').style.transform")
     assert not errors, errors
     context.close()

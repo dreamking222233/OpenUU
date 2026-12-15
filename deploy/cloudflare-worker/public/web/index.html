@@ -10,7 +10,7 @@
   <link rel="manifest" href="./manifest.webmanifest?v=0.11.0" />
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/logo-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=0.11.0" />
+  <link rel="stylesheet" href="./styles.css?v=20261215-2" />
 </head>
 <body>
   <!-- ======================================================================
@@ -271,6 +271,17 @@
       </div>
 
       <div id="viewport-wrap" class="viewport-wrap">
+        <div id="stage-window-controls" class="stage-window-controls" hidden>
+          <button type="button" id="btn-stage-close" class="stage-window-control stage-window-control-close" data-i18n-title="stageClose" aria-label="断开远程连接">
+            <span class="stage-window-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" id="btn-stage-collapse" class="stage-window-control stage-window-control-collapse" data-i18n-title="stageCollapse" aria-label="收起远程画面">
+            <span class="stage-window-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" id="btn-stage-fullscreen" class="stage-window-control stage-window-control-fullscreen" data-i18n-title="stageFullscreen" aria-label="进入全屏">
+            <span class="stage-window-dot" aria-hidden="true"></span>
+          </button>
+        </div>
         <div id="empty-stage" class="empty-stage">
           <div class="empty-glyph" aria-hidden="true">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 9h17"/><path d="M6.75 6.75h.01M9.25 6.75h.01"/></svg>
@@ -343,6 +354,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="./app.js?v=0.11.0"></script>
+  <script type="module" src="./app.js?v=20261215-2"></script>
 </body>
 </html>

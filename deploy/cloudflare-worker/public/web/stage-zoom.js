@@ -61,6 +61,7 @@ export function createStageZoom(viewport, host, actions, touchCapable) {
 
   viewport.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch" || host.hidden) return;
+    if (e.target.closest && e.target.closest(".stage-window-controls")) return;
     if (fingers.size) {
       cancelSingle();
       local = true;
