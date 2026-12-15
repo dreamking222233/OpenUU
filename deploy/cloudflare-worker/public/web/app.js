@@ -451,7 +451,7 @@ remember.addEventListener("click", () => {
   const coordUrl = el.inputCoordUrl.value.trim() || DEFAULT_COORD_URL;
   const relayUrl = el.inputRelayUrl.value.trim() || DEFAULT_RELAY_URL;
   const key = "code:" + code;
-  const old = profiles.find((p) => p.key === key && p.coordUrl === coordUrl);
+  const old = profiles.find((p) => sameDevice(p, { key, coordUrl, relayUrl }));
   const name = sessionRecent.find((p) => sameDevice(p, { key, coordUrl }))?.name || old?.name;
   const profile = { id: old?.id, key, mode: "code", code, pin, coordUrl, relayUrl, name,
     relayAuthToken: el.inputRelayToken.value.trim() };
