@@ -20,12 +20,15 @@ async function transaction(mode, operation) {
   }
 }
 
-export async function readConnections() {
+export async function readConnections(onCorrupt) {
   const rows = await transaction("readonly", (store) => store.getAll());
-  return (await Promise.all(rows.map(async ({ id, key, iv, data }) => {
+  const results = await Promise.allSettled(rows.map(async ({ id, key, iv, data }) => {
     const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
     return { ...JSON.parse(new TextDecoder().decode(bytes)), id };
-  }))).sort((a, b) => b.savedAt - a.savedAt);
+  }));
+  if (results.some((row) => row.status === "rejected")) onCorrupt();
+  return results.filter((row) => row.status === "fulfilled").map((row) => row.value)
+    .sort((a, b) => b.savedAt - a.savedAt);
 }
 
 export async function saveConnection(profile) {

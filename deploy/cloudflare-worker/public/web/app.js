@@ -315,6 +315,7 @@ function loadNetConfig() {
 
 const ACTIVE_PROFILE = "openuu_web_active_profile";
 let profiles = [];
+let selected = null;
 let sessionRecent = [];
 let editing = false;
 let saving = false;
@@ -347,6 +348,16 @@ function memoryError() {
   showToast(memoryHint.textContent);
 }
 
+function readProfiles() {
+  return readConnections(() => {
+    showToast(tr("已跳过无法读取的连接。", "Skipped unreadable connections."));
+  });
+}
+
+function sameDevice(a, b) {
+  return a.key === b.key && a.coordUrl === b.coordUrl;
+}
+
 function readLegacyDevices() {
   try {
     const arr = JSON.parse(localStorage.getItem(RECENT_STORAGE_KEY) || "[]");
@@ -359,21 +370,22 @@ function readLegacyDevices() {
 function loadRecentDevices() {
   const list = profiles.slice();
   for (const item of [...sessionRecent, ...readLegacyDevices()]) {
-    if (!list.some((row) => row.key === item.key)) list.push(item);
+    if (!list.some((row) => sameDevice(row, item))) list.push(item);
   }
   return list;
 }
 
 // New unremembered connections live only in this tab.
 function saveRecentDevice(entry) {
-  sessionRecent = [entry, ...sessionRecent.filter((item) => item.key !== entry.key)].slice(0, 8);
-  const profile = profiles.find((p) => p.key === entry.key && p.coordUrl === el.inputCoordUrl.value.trim());
+  sessionRecent = [entry, ...sessionRecent.filter((item) => !sameDevice(item, entry))].slice(0, 8);
+  const profile = profiles.find((p) => sameDevice(p, entry));
   if (profile) profile.name = entry.name;
   renderRecentDevices();
 }
 
 function selectProfile(item) {
   resetFields();
+  selected = item;
   switchConnectTab("code");
   el.inputCode.value = formatCodeInput(item.code);
   el.inputPin.value = item.pin;
@@ -384,6 +396,7 @@ function selectProfile(item) {
 }
 
 function resetFields() {
+  selected = null;
   el.inputCode.value = el.inputPin.value = el.inputTicket.value = el.inputTicketPin.value = "";
   el.inputRelayToken.value = el.inputTurnUser.value = el.inputTurnCred.value = el.inputTurnUrl.value = "";
   el.inputCoordUrl.value = el.inputCoordUrl.defaultValue;
@@ -392,7 +405,7 @@ function resetFields() {
 
 async function restoreProfiles(deepLink) {
   try {
-    profiles = await readConnections();
+    profiles = await readProfiles();
     if (!deepLink && !editing && profiles.length) {
       selectProfile(profiles.find((p) => p.id === localStorage.getItem(ACTIVE_PROFILE)) || profiles[0]);
     }
@@ -410,7 +423,7 @@ async function modifyProfiles(operation) {
   editing = true;
   try {
     await operation();
-    profiles = await readConnections();
+    profiles = await readProfiles();
     renderRecentDevices();
     showToast(memoryHint.textContent);
   } catch {
@@ -432,12 +445,13 @@ remember.addEventListener("click", () => {
   const relayUrl = el.inputRelayUrl.value.trim() || DEFAULT_RELAY_URL;
   const key = "code:" + code;
   const old = profiles.find((p) => p.key === key && p.coordUrl === coordUrl);
-  const name = sessionRecent.find((p) => p.key === key)?.name || old?.name;
+  const name = sessionRecent.find((p) => sameDevice(p, { key, coordUrl }))?.name || old?.name;
   const profile = { id: old?.id, key, mode: "code", code, pin, coordUrl, relayUrl, name,
     relayAuthToken: el.inputRelayToken.value.trim() };
   modifyProfiles(async () => {
     const id = await saveConnection(profile);
     localStorage.setItem(ACTIVE_PROFILE, id);
+    if (el.inputCode.value === formatCodeInput(code)) selected = { ...profile, id };
     // Retire matching legacy values only after encrypted storage committed.
     const legacy = readLegacyDevices();
     if (legacy.some((row) => row.key === key)) {
@@ -456,11 +470,11 @@ remember.addEventListener("click", () => {
 function removeRecentDevice(item) {
   modifyProfiles(async () => {
     if (item.id) await deleteConnection(item.id);
-    const legacy = readLegacyDevices().filter((x) => x.key !== item.key);
+    const legacy = readLegacyDevices().filter((x) => !sameDevice(x, item));
     localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(legacy));
-    sessionRecent = sessionRecent.filter((x) => x.key !== item.key);
+    sessionRecent = sessionRecent.filter((x) => !sameDevice(x, item));
     if (item.id === localStorage.getItem(ACTIVE_PROFILE)) localStorage.removeItem(ACTIVE_PROFILE);
-    if (item.mode === "ticket" || formatCodeInput(item.code) === el.inputCode.value) resetFields();
+    if (selected && (item.id ? selected.id === item.id : sameDevice(selected, item))) resetFields();
     memoryHint.textContent = tr("已移除此连接。", "Connection removed.");
   });
 }
@@ -478,8 +492,13 @@ forget.addEventListener("click", () => {
 });
 
 el.connectForm.addEventListener("input", () => { editing = true; renderMemory(); });
-el.inputCode.addEventListener("input", () => { el.inputPin.value = ""; });
+el.inputCode.addEventListener("input", () => {
+  if (selected) el.inputRelayToken.value = "";
+  selected = null;
+  el.inputPin.value = "";
+});
 el.inputCoordUrl.addEventListener("input", () => {
+  selected = null;
   el.inputPin.value = el.inputTicketPin.value = el.inputRelayToken.value = "";
 });
 el.inputRelayUrl.addEventListener("input", () => { el.inputRelayToken.value = ""; });
@@ -524,15 +543,18 @@ function renderRecentDevices() {
 
     row.addEventListener("click", () => {
       editing = true;
+      resetFields();
+      selected = item;
+      if (item.coordUrl) el.inputCoordUrl.value = item.coordUrl;
+      if (item.relayUrl) el.inputRelayUrl.value = item.relayUrl;
+      if (item.relayAuthToken) el.inputRelayToken.value = item.relayAuthToken;
       if (item.id) {
         selectProfile(item);
       } else if (item.mode === "ticket" && item.ticket) {
-        resetFields();
         switchConnectTab("ticket");
         el.inputTicket.value = item.ticket;
         el.inputTicketPin.value = item.pin || "";
       } else {
-        resetFields();
         switchConnectTab("code");
         el.inputCode.value = formatCodeInput(item.code || "");
         el.inputPin.value = item.pin || "";
@@ -3095,7 +3117,7 @@ async function startConnect(ev) {
   });
 
   try {
-    const result = await client.connect({
+    const connection = {
       mode: state.connectMode,
       deviceCode: isCode ? rawCode : "",
       pin,
@@ -3108,7 +3130,8 @@ async function startConnect(ev) {
         username: el.inputTurnUser.value.trim(),
         credential: el.inputTurnCred.value.trim(),
       },
-    });
+    };
+    const result = await client.connect(connection);
 
     state.client = client;
     state.remoteOs = result.helloAck.os || "macos";
@@ -3118,7 +3141,10 @@ async function startConnect(ev) {
     // Save to recent devices
     saveRecentDevice({
       key: isCode ? `code:${rawCode}` : `ep:${result.ticket.endpoint_id}`,
-      mode: state.connectMode,
+      mode: connection.mode,
+      coordUrl: connection.coordUrl,
+      relayUrl: connection.relayUrl,
+      relayAuthToken: connection.relayAuthToken,
       code: (isCode ? rawCode : result.ticket.device_code) || "",
       ticket: isCode ? "" : ticket,
       pin,
