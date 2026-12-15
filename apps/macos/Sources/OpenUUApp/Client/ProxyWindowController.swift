@@ -86,6 +86,9 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
     private var currentHostScreenPower = HostScreenPowerSnapshot()
     private var isClosingProgrammatically = false
     private var isLiveResizing = false
+    private var isFullScreenTransition = false
+    private var hasNativeDesktopControls = false
+    private let desktopWindowPresentation = FullDesktopWindowPresentation()
     private var isApplyingProgrammaticFrame = false
     private var lastRemoteResizeSentAt: CFAbsoluteTime = 0
     private var lastUserResizeEndedAt: CFAbsoluteTime = 0
@@ -396,13 +399,41 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         ensureDetachedBarAttached()
     }
 
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        beginFullScreenTransition()
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        beginFullScreenTransition()
+    }
+
+    private func beginFullScreenTransition() {
+        isFullScreenTransition = true
+        // A user-entered full-screen window already has a restore frame, even if topology arrives later.
+        if currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID {
+            hasAutoSized = true
+        }
+        settleAspectTask?.cancel()
+        settleAspectTask = nil
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        isFullScreenTransition = false
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        isFullScreenTransition = false
+    }
+
     func windowDidEnterFullScreen(_ notification: Notification) {
+        isFullScreenTransition = false
         if !isFloatingPopover {
             repositionDetachedBar()
         }
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        isFullScreenTransition = false
         if !isFloatingPopover {
             repositionDetachedBar()
         }
@@ -446,9 +477,13 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         // If Host hit its max (already maximized) or min size (or is non-resizable), snap local preview
         // window to the remote aspect ratio so pure zoomed/scaled preview never looks distorted.
         settleAspectTask?.cancel()
+        // A desktop viewer scales locally. AppKit owns its full-screen and restore frames.
+        guard currentWindowID != MultiWindowCaptureManager.fullDesktopWindowID,
+              !isFullScreenTransition, !win.styleMask.contains(.fullScreen) else { return }
         settleAspectTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(280))
-            guard let self, !Task.isCancelled, !self.isLiveResizing, let win = self.window else { return }
+            guard let self, !Task.isCancelled, !self.isLiveResizing, !self.isFullScreenTransition,
+                  let win = self.window, !win.styleMask.contains(.fullScreen) else { return }
             let remote = self.interactiveView.remoteLogicalSize
             guard remote.width > 10, remote.height > 10 else { return }
             let local = win.contentLayoutRect.size
@@ -486,6 +521,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         if let proxyWin = win as? RemoteProxyNSWindow {
             proxyWin.isFloatingPopover = isFloating
         }
+        updateWindowPresentation()
         win.hidesOnDeactivate = isFloating
         if isFloating {
             teardownDetachedBar()
@@ -501,6 +537,13 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
             win.level = .normal
             win.ignoresMouseEvents = false
         }
+    }
+
+    private func updateWindowPresentation() {
+        let enabled = currentWindowID == MultiWindowCaptureManager.fullDesktopWindowID && !isFloatingPopover
+        guard enabled != hasNativeDesktopControls, let win = window else { return }
+        hasNativeDesktopControls = enabled
+        desktopWindowPresentation.configure(win, enabled: enabled)
     }
 
     private static func clampedPopoverFrame(
@@ -569,6 +612,7 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         interactiveView.remoteWindowID = windowID
         detachedBarView?.setFullDesktopMode(windowID == MultiWindowCaptureManager.fullDesktopWindowID)
         if windowIDChanged {
+            updateWindowPresentation()
             syncSystemShortcutTapState()
         }
         lastReceivedPixelSize = (width, height)
@@ -580,7 +624,10 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
         guard hasKnownTopologySpec else { return }
 
         let recentlyResizedByUser = isLiveResizing || (CFAbsoluteTimeGetCurrent() - lastUserResizeEndedAt < 0.7)
-        if (!hasAutoSized || (sizeChanged && !recentlyResizedByUser)), let win = window {
+        let isFullDesktop = windowID == MultiWindowCaptureManager.fullDesktopWindowID
+        // Resolution/quality updates must not resize a desktop viewer or overwrite AppKit's restore frame.
+        let shouldAutoSize = !hasAutoSized || (!isFullDesktop && sizeChanged && !recentlyResizedByUser)
+        if shouldAutoSize, !isFullScreenTransition, let win = window, !win.styleMask.contains(.fullScreen) {
             let wasFirstAutoSize = !hasAutoSized
             hasAutoSized = true
             var targetW = logicalW
@@ -598,6 +645,10 @@ final class ProxyWindowController: NSWindowController, NSWindowDelegate {
                     fallbackScreen: win.screen
                 )
                 win.setFrame(clamped, display: true)
+            } else if isFullDesktop, let visible = (win.screen ?? NSScreen.main)?.visibleFrame {
+                win.setFrame(FullDesktopWindowPresentation.fittedFrame(
+                    for: win, contentSize: CGSize(width: targetW, height: targetH), visibleFrame: visible
+                ), display: true)
             } else if let visible = (win.screen ?? NSScreen.main)?.visibleFrame {
                 let maxW = max(320, visible.width - 40)
                 let maxH = max(240, visible.height - 40)
@@ -793,10 +844,22 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
     var remoteWindowID: UInt32 = 0 {
         didSet {
+            guard remoteWindowID != oldValue else { return }
             hoverBar.setFullDesktopMode(remoteWindowID == MultiWindowCaptureManager.fullDesktopWindowID)
+            layer?.backgroundColor = remoteWindowID == MultiWindowCaptureManager.fullDesktopWindowID
+                ? NSColor.black.cgColor : NSColor.clear.cgColor
+            needsLayout = true
         }
     }
-    var remoteLogicalSize: CGSize = CGSize(width: 960, height: 680)
+    var remoteLogicalSize: CGSize = CGSize(width: 960, height: 680) {
+        didSet { if remoteLogicalSize != oldValue { needsLayout = true } }
+    }
+    private var videoContentRect: NSRect {
+        remoteWindowID == MultiWindowCaptureManager.fullDesktopWindowID
+            ? FullDesktopWindowPresentation.videoRect(in: bounds, remoteSize: remoteLogicalSize)
+            : bounds
+    }
+    private var pressedMouseButtons: Set<UInt32> = []
     var isFloatingPopover: Bool = false {
         didSet {
             if isFloatingPopover {
@@ -1103,7 +1166,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         if let scale = window?.backingScaleFactor, scale > 0 {
             renderer.displayLayer.contentsScale = scale
         }
-        renderer.displayLayer.frame = bounds
+        renderer.displayLayer.frame = videoContentRect
         CATransaction.commit()
 
         let barWidth = min(max(396, bounds.width * 0.62), 520)
@@ -1151,10 +1214,12 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         guard !urls.isEmpty else { return false }
 
         let loc = convert(sender.draggingLocation, from: nil)
-        let normX = bounds.width > 0 ? (loc.x / bounds.width) : 0.5
-        let normY = bounds.height > 0 ? (1.0 - (loc.y / bounds.height)) : 0.5
-        let rx = Float(normX * remoteLogicalSize.width)
-        let ry = Float(normY * remoteLogicalSize.height)
+        guard remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID || videoContentRect.contains(loc) else {
+            return false
+        }
+        let (rx, ry) = FullDesktopWindowPresentation.remotePoint(
+            local: loc, videoRect: videoContentRect, remoteSize: remoteLogicalSize
+        )
 
         let maxBytes: Int64 = 512 * 1024 * 1024
         var sentCount = 0
@@ -1187,12 +1252,14 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
 
     private func remotePoint(from event: NSEvent) -> (Float, Float) {
         let local = convert(event.locationInWindow, from: nil)
-        guard bounds.width > 0, bounds.height > 0 else { return (0, 0) }
-        // AppKit origin is bottom-left; macOS CGEvent / SCWindow origin is top-left.
-        // Clamp to [0, 1] so dragging past the Client proxy window edge never leaks onto the Host's own desktop!
-        let normX = min(max(local.x / bounds.width, 0.0), 1.0)
-        let normY = min(max(1.0 - (local.y / bounds.height), 0.0), 1.0)
-        return (Float(normX * remoteLogicalSize.width), Float(normY * remoteLogicalSize.height))
+        return FullDesktopWindowPresentation.remotePoint(
+            local: local, videoRect: videoContentRect, remoteSize: remoteLogicalSize
+        )
+    }
+
+    private func isInsideRemoteImage(_ event: NSEvent) -> Bool {
+        remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID ||
+            videoContentRect.contains(convert(event.locationInWindow, from: nil))
     }
 
     private func modifierMask(_ flags: NSEvent.ModifierFlags) -> UInt32 {
@@ -1209,13 +1276,15 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         let nearTop = !isFloatingPopover && !isHoverBarSuppressed && (bounds.height - local.y) <= 34
         setHoverBarVisible(nearTop)
         let now = CFAbsoluteTimeGetCurrent()
-        guard now - lastHoverSentAt >= 0.032 else { return }
+        guard isInsideRemoteImage(event), now - lastHoverSentAt >= 0.032 else { return }
         lastHoverSentAt = now
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 0, modifiers: modifierMask(event.modifierFlags))
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard isInsideRemoteImage(event) else { return }
+        pressedMouseButtons.insert(0)
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1231,6 +1300,8 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasPressed = pressedMouseButtons.remove(0) != nil
+        guard wasPressed || remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
         isLocalLeftMouseDown = false
         lastDragEvent = nil
         if didStartLocalDragOut {
@@ -1250,6 +1321,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard pressedMouseButtons.contains(0) || remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
         lastDragEvent = event
         if didStartLocalDragOut {
             return
@@ -1334,6 +1406,7 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
         // AppKit consumes the final mouseUp inside NSDraggingSession, so reset drag state cleanly here!
         let finishedIDs = activeDraggedOutBlobIDs
         activeDraggedOutBlobIDs.removeAll()
+        pressedMouseButtons.remove(0)
         isLocalLeftMouseDown = false
         didStartLocalDragOut = false
         lastDragEvent = nil
@@ -1342,6 +1415,8 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        guard isInsideRemoteImage(event) else { return }
+        pressedMouseButtons.insert(1)
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1350,16 +1425,21 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        let wasPressed = pressedMouseButtons.remove(1) != nil
+        guard wasPressed || remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: 1, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        guard pressedMouseButtons.contains(1) || remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 3, button: 1, modifiers: modifierMask(event.modifierFlags))
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        guard isInsideRemoteImage(event) else { return }
+        pressedMouseButtons.insert(2)
         if window?.firstResponder !== self {
             window?.makeFirstResponder(self)
         }
@@ -1368,16 +1448,20 @@ final class ProxyInteractiveView: NSView, @preconcurrency NSTextInputClient, NSD
     }
 
     override func otherMouseUp(with event: NSEvent) {
+        let wasPressed = pressedMouseButtons.remove(2) != nil
+        guard wasPressed || remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 2, button: 2, clickCount: UInt32(event.clickCount), modifiers: modifierMask(event.modifierFlags))
     }
 
     override func otherMouseDragged(with event: NSEvent) {
+        guard pressedMouseButtons.contains(2) || remoteWindowID != MultiWindowCaptureManager.fullDesktopWindowID else { return }
         let (x, y) = remotePoint(from: event)
         bridge.sendMouse(windowID: remoteWindowID, x: x, y: y, type: 3, button: 2, modifiers: modifierMask(event.modifierFlags))
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard isInsideRemoteImage(event) else { return }
         let (x, y) = remotePoint(from: event)
         bridge.sendScroll(
             windowID: remoteWindowID,
