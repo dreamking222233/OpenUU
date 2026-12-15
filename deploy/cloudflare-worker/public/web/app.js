@@ -355,13 +355,20 @@ function readProfiles() {
 }
 
 function sameDevice(a, b) {
-  return a.key === b.key && a.coordUrl === b.coordUrl;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const endpoint = (item) => ({
+    coordUrl: item.coordUrl || DEFAULT_COORD_URL,
+    relayUrl: item.relayUrl || DEFAULT_RELAY_URL,
+  });
+  const left = endpoint(a);
+  const right = endpoint(b);
+  return a.key === b.key && left.coordUrl === right.coordUrl && left.relayUrl === right.relayUrl;
 }
 
 function readLegacyDevices() {
   try {
     const arr = JSON.parse(localStorage.getItem(RECENT_STORAGE_KEY) || "[]");
-    return Array.isArray(arr) ? arr : [];
+    return Array.isArray(arr) ? arr.filter((item) => item && typeof item === "object") : [];
   } catch {
     return [];
   }
@@ -454,8 +461,8 @@ remember.addEventListener("click", () => {
     if (el.inputCode.value === formatCodeInput(code)) selected = { ...profile, id };
     // Retire matching legacy values only after encrypted storage committed.
     const legacy = readLegacyDevices();
-    if (legacy.some((row) => row.key === key)) {
-      localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(legacy.filter((row) => row.key !== key)));
+    if (legacy.some((row) => sameDevice(row, profile))) {
+      localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(legacy.filter((row) => !sameDevice(row, profile))));
     }
     const network = JSON.parse(localStorage.getItem(NET_CFG_STORAGE_KEY) || "null");
     if (network?.relayUrl === relayUrl && network.relayAuthToken === profile.relayAuthToken) {

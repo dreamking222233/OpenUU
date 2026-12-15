@@ -24,9 +24,25 @@ export async function readConnections(onCorrupt) {
   const rows = await transaction("readonly", (store) => store.getAll());
   const results = await Promise.allSettled(rows.map(async ({ id, key, iv, data }) => {
     const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
-    return { ...JSON.parse(new TextDecoder().decode(bytes)), id };
+    const profile = JSON.parse(new TextDecoder().decode(bytes));
+    if (
+      !profile ||
+      profile.mode !== "code" ||
+      typeof profile.key !== "string" ||
+      !/^code:\d{9}$/.test(profile.key) ||
+      !/^\d{9}$/.test(profile.code) ||
+      typeof profile.pin !== "string" ||
+      profile.pin.length === 0 ||
+      typeof profile.coordUrl !== "string" ||
+      typeof profile.relayUrl !== "string" ||
+      typeof profile.relayAuthToken !== "string" ||
+      !Number.isFinite(profile.savedAt)
+    ) {
+      throw new Error("Invalid saved connection");
+    }
+    return { ...profile, id };
   }));
-  if (results.some((row) => row.status === "rejected")) onCorrupt();
+  if (results.some((row) => row.status === "rejected")) onCorrupt?.();
   return results.filter((row) => row.status === "fulfilled").map((row) => row.value)
     .sort((a, b) => b.savedAt - a.savedAt);
 }
